@@ -293,6 +293,84 @@ describe('Booking API', () => {
     assert.deepEqual(overlaps, []);
   });
 
+  it('reports partial conflicts when a weekly series overlaps some existing booked weeks (incident repro)', async () => {
+    // Minh đặt lịch lặp từ 2027-03-29 (Phòng Sen / room 1) 4 tuần
+    const minh = await api('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: 1,
+        owner: 'Minh',
+        title: 'Lịch lặp Minh',
+        date: '2027-03-29',
+        startTime: '09:00',
+        endTime: '10:00',
+        repeatWeekly: true,
+        weeks: 4,
+      }),
+    });
+    assert.equal(minh.status, 201);
+    assert.equal(minh.body.createdCount, 4);
+
+    // Hà đặt lịch lặp hằng tuần từ 2027-03-22 (sớm hơn) cùng phòng/giờ -> phải báo trùng các tuần chồng
+    const ha = await api('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: 1,
+        owner: 'Hà',
+        title: 'Lịch lặp Hà',
+        date: '2027-03-22',
+        startTime: '09:00',
+        endTime: '10:00',
+        repeatWeekly: true,
+        weeks: 4,
+      }),
+    });
+    assert.equal(ha.status, 409);
+    assert.equal(ha.body.partialConflict, true);
+    assert.deepEqual(ha.body.conflictDates, ['2027-03-29', '2027-04-05', '2027-04-12']);
+    assert.deepEqual(ha.body.availableDates, ['2027-03-22']);
+
+    // Chưa xác nhận skipConflicts => không được tạo bản ghi nào cho Hà
+    const bookings = (await api('/api/bookings')).body;
+    const haBookings = bookings.filter((b) => b.owner === 'Hà' && b.title === 'Lịch lặp Hà');
+    assert.equal(haBookings.length, 0);
+
+    // Xác nhận đặt các tuần còn trống
+    const haConfirm = await api('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: 1,
+        owner: 'Hà',
+        title: 'Lịch lặp Hà',
+        date: '2027-03-22',
+        startTime: '09:00',
+        endTime: '10:00',
+        repeatWeekly: true,
+        weeks: 4,
+        skipConflicts: true,
+      }),
+    });
+    assert.equal(haConfirm.status, 201);
+    assert.equal(haConfirm.body.createdCount, 1);
+    assert.deepEqual(haConfirm.body.dates, ['2027-03-22']);
+
+    // Không có cặp trùng nào trong phòng 1 cho các ngày liên quan
+    const finalBookings = (await api('/api/bookings')).body.filter(
+      (b) => b.roomId === 1 && b.status === 'booked' && b.date >= '2027-03-22' && b.date <= '2027-04-19',
+    );
+    const overlaps = [];
+    for (let i = 0; i < finalBookings.length; i++) {
+      for (let j = i + 1; j < finalBookings.length; j++) {
+        const a = finalBookings[i];
+        const b = finalBookings[j];
+        if (a.date === b.date && a.startTime < b.endTime && a.endTime > b.startTime) {
+          overlaps.push([a.id, b.id, a.date]);
+        }
+      }
+    }
+    assert.deepEqual(overlaps, []);
+  });
+
   it('cancels a booking by status and frees the slot for re-booking', async () => {
     const createRes = await api('/api/bookings', {
       method: 'POST',
